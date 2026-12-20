@@ -2,27 +2,29 @@ package com.attendancepro.app;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.view.Gravity;
-import android.view.ViewGroup;
 import android.webkit.*;
 import android.widget.*;
 import android.Manifest;
 import androidx.core.app.ActivityCompat;
+import androidx.core.content.FileProvider;
+import java.io.File;
 import java.net.*;
 
 /**
  * Attendance Pro — one app for both roles.
- * First launch: pick Staff or Supervisor. Then it auto-discovers the shop
- * server over Wi-Fi (UDP broadcast to the server's discovery port) and loads
- * the right screen. Falls back to manual IP entry if not found.
+ * First launch: pick Staff or Supervisor. Auto-discovers the shop server over
+ * Wi-Fi, then loads the right screen. IN/OUT/BRK/LBRK open the CAMERA directly
+ * (no gallery), capturing a fresh selfie.
  */
 public class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> filePath;
-    private SharedPreferences prefs;
+    private Uri cameraUri;
+    private android.content.SharedPreferences prefs;
     private static final int FILE_REQ = 1;
     private static final int DISCOVERY_PORT = 41234;
 
@@ -76,7 +78,7 @@ public class MainActivity extends Activity {
             ds.send(new DatagramPacket(msg, msg.length, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT));
             byte[] buf = new byte[512];
             DatagramPacket resp = new DatagramPacket(buf, buf.length);
-            ds.receive(resp); // throws on timeout
+            ds.receive(resp);
             String ip = resp.getAddress().getHostAddress();
             String json = new String(resp.getData(), 0, resp.getLength());
             int port = 4000;
@@ -118,17 +120,35 @@ public class MainActivity extends Activity {
             @Override public void onPermissionRequest(PermissionRequest r) { r.grant(r.getResources()); }
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                 filePath = cb;
-                try { startActivityForResult(p.createIntent(), FILE_REQ); }
-                catch (Exception e) { filePath = null; return false; }
+                openCamera();   // force camera, not the gallery picker
                 return true;
             }
         });
         web.loadUrl(url);
     }
 
+    // Launch the device camera and capture straight to a file we hand back to the WebView.
+    private void openCamera() {
+        try {
+            File img = File.createTempFile("selfie_", ".jpg", getCacheDir());
+            cameraUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", img);
+            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            i.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(i, FILE_REQ);
+        } catch (Exception e) {
+            if (filePath != null) { filePath.onReceiveValue(null); filePath = null; }
+            Toast.makeText(this, "Camera not available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @Override protected void onActivityResult(int req, int res, Intent data) {
-        if (req == FILE_REQ && filePath != null) {
-            filePath.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+        if (req == FILE_REQ) {
+            if (filePath == null) return;
+            if (res == Activity.RESULT_OK && cameraUri != null)
+                filePath.onReceiveValue(new Uri[]{ cameraUri });
+            else
+                filePath.onReceiveValue(null);
             filePath = null;
         } else super.onActivityResult(req, res, data);
     }
